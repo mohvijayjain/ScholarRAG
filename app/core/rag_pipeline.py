@@ -14,6 +14,14 @@ from sentence_transformers import CrossEncoder
 from langchain_community.retrievers import BM25Retriever
 from langchain_classic.retrievers import EnsembleRetriever
 from langchain_core.documents import Document
+from langsmith import traceable
+
+from app.core.tracing import (
+    RetrieverHits,
+    attach_langsmith_run,
+    current_trace,
+    start_trace,
+)
 
 
 # ============================================================
@@ -288,6 +296,7 @@ llm = ChatNVIDIA(
 # RERANK
 # ============================================================
 
+@traceable(name="rerank", run_type="chain")
 def rerank_docs(
 
     question,
@@ -330,6 +339,10 @@ def rerank_docs(
     )
 
 
+    # Trace: every candidate with its score, and which ones were kept
+    current_trace().record_rerank(ranked, top_k)
+
+
     return [
 
         doc
@@ -346,6 +359,7 @@ def rerank_docs(
 # NVIDIA RETRY
 # ============================================================
 
+@traceable(name="llm_with_retry", run_type="chain")
 def invoke_with_retry(
 
     prompt,
@@ -355,13 +369,29 @@ def invoke_with_retry(
 ):
 
 
+    trace = current_trace()
+
+
     for attempt in range(max_retries):
+
+        trace.record_llm_attempt(attempt + 1)
 
         try:
 
-            return llm.invoke(
-                prompt
-            )
+            with trace.span("ChatNVIDIA", "llm", attempt=attempt + 1, model=LLM_MODEL) as attempt_span:
+
+                response = llm.invoke(
+                    prompt
+                )
+
+                usage = getattr(response, "usage_metadata", None) or {}
+
+                if usage:
+
+                    attempt_span["attrs"]["tokens_in"] = usage.get("input_tokens")
+                    attempt_span["attrs"]["tokens_out"] = usage.get("output_tokens")
+
+            return response
 
 
         except Exception as e:
@@ -391,8 +421,12 @@ def invoke_with_retry(
                     f"NVIDIA rate limit. Waiting {wait}s"
                 )
 
+                trace.record_llm_wait(attempt + 1, "rate_limit", wait)
 
-                time.sleep(wait)
+
+                with trace.span("backoff", "wait", reason="rate_limit", wait_s=wait, after_attempt=attempt + 1):
+
+                    time.sleep(wait)
 
 
 
@@ -424,8 +458,12 @@ def invoke_with_retry(
                     f"Connection issue. Waiting {wait}s"
                 )
 
+                trace.record_llm_wait(attempt + 1, "connection", wait)
 
-                time.sleep(wait)
+
+                with trace.span("backoff", "wait", reason="connection", wait_s=wait, after_attempt=attempt + 1):
+
+                    time.sleep(wait)
 
 
             else:
@@ -446,13 +484,45 @@ def invoke_with_retry(
 # ASK FUNCTION
 # ============================================================
 
+@traceable(name="ScholarRAG ask", run_type="chain")
 def ask(
 
     question,
 
     document_ids=None,
 
-    debug=False
+    debug=False,
+
+    trace_source="script"
+
+):
+    """Answer a question. Every call is saved as a trace in database/traces.db
+    (see app/core/tracing.py) and, when LANGSMITH_TRACING=true, sent to LangSmith.
+    The result includes "trace_id" (None when tracing is switched off)."""
+
+    with start_trace(question, document_ids, source=trace_source) as trace:
+
+        attach_langsmith_run(trace)
+
+        result = _answer(question, document_ids, debug, trace)
+
+        result["trace_id"] = trace.id
+
+        return result
+
+
+
+
+
+def _answer(
+
+    question,
+
+    document_ids,
+
+    debug,
+
+    trace
 
 ):
 
@@ -462,68 +532,78 @@ def ask(
     # -----------------------------
 
 
-    if document_ids:
+    # Trace: records vector / BM25 / merged hits separately
+    retriever_config = {
+        "callbacks": [RetrieverHits(trace)]
+    }
 
 
-        print(
-            "Searching selected documents:",
-            document_ids
-        )
+    with trace.stage("retrieve"):
+
+        if document_ids:
 
 
-        vector = get_vector_retriever(
-            document_ids
-        )
-
-
-        bm25 = get_bm25_retriever(
-            document_ids
-        )
-
-
-
-        if bm25:
-
-
-            selected_retriever = EnsembleRetriever(
-
-                retrievers=[
-
-                    vector,
-
-                    bm25
-
-                ],
-
-                weights=[
-
-                    0.6,
-
-                    0.4
-
-                ]
-
+            print(
+                "Searching selected documents:",
+                document_ids
             )
+
+
+            vector = get_vector_retriever(
+                document_ids
+            )
+
+
+            bm25 = get_bm25_retriever(
+                document_ids
+            )
+
+
+
+            if bm25:
+
+
+                selected_retriever = EnsembleRetriever(
+
+                    retrievers=[
+
+                        vector,
+
+                        bm25
+
+                    ],
+
+                    weights=[
+
+                        0.6,
+
+                        0.4
+
+                    ]
+
+                )
+
+
+            else:
+
+                selected_retriever = vector
+
+
+
+            docs = selected_retriever.invoke(
+                question,
+                config=retriever_config
+            )
+
 
 
         else:
 
-            selected_retriever = vector
 
-
-
-        docs = selected_retriever.invoke(
-            question
-        )
-
-
-
-    else:
-
-
-        docs = retriever.invoke(
-            question
-        )
+            docs = retriever.invoke(
+                question,
+                config=retriever_config
+            )
 
 
 
@@ -532,13 +612,15 @@ def ask(
     # RERANK
     # -----------------------------
 
-    docs = rerank_docs(
+    with trace.stage("rerank"):
 
-        question,
+        docs = rerank_docs(
 
-        docs
+            question,
 
-    )
+            docs
+
+        )
 
 
 
@@ -569,6 +651,8 @@ def ask(
     # -----------------------------
     # CONTEXT
     # -----------------------------
+
+    prompt_span = trace.open_span("build_prompt", "prompt", chunks=len(docs))
 
     context="\n\n".join(
 
@@ -624,9 +708,21 @@ Answer:
 
 
 
-    response = invoke_with_retry(
-        prompt
-    )
+    trace.close_span(prompt_span)
+
+    trace.model = LLM_MODEL
+
+    trace.prompt = prompt
+
+
+    with trace.stage("llm"):
+
+        response = invoke_with_retry(
+            prompt
+        )
+
+
+    trace.answer = response.content
 
 
 

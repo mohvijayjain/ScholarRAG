@@ -14,6 +14,7 @@ interface AnswerCardProps {
   loading: boolean;
   error: string | null;
   result: ChatResponse | undefined;
+  traceId: string | null;
   onExample: (question: string) => void;
   onFollowUp: () => void;
 }
@@ -26,6 +27,7 @@ export default function AnswerCard({
   loading,
   error,
   result,
+  traceId,
   onExample,
   onFollowUp,
 }: AnswerCardProps) {
@@ -126,6 +128,11 @@ export default function AnswerCard({
               <button type="button" onClick={onFollowUp} className={smallBtn}>
                 Ask a follow-up
               </button>
+              {traceId && (
+                <a href={`#/traces/${traceId}`} className={smallBtn}>
+                  View trace
+                </a>
+              )}
             </div>
           )}
         </>

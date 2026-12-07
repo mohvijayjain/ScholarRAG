@@ -1,6 +1,7 @@
 import { useRef } from "react";
 
 interface HeaderProps {
+  view: "ask" | "traces";
   libraryCount: number | null;
   uploading: boolean;
   onFileSelected: (file: File) => void;
@@ -9,7 +10,7 @@ interface HeaderProps {
 const pill =
   "inline-flex items-center rounded-full px-4 py-2 text-sm font-semibold transition-colors";
 
-export default function Header({ libraryCount, uploading, onFileSelected }: HeaderProps) {
+export default function Header({ view, libraryCount, uploading, onFileSelected }: HeaderProps) {
   const fileInput = useRef<HTMLInputElement>(null);
 
   return (
@@ -24,11 +25,22 @@ export default function Header({ libraryCount, uploading, onFileSelected }: Head
       </a>
 
       <nav aria-label="Main" className="flex flex-wrap items-center gap-2">
-        <a href="#ask" aria-current="page" className={`${pill} bg-card text-ink`}>
+        <a
+          href="#ask"
+          aria-current={view === "ask" ? "page" : undefined}
+          className={`${pill} text-ink ${view === "ask" ? "bg-card" : "hover:bg-chip-muted"}`}
+        >
           Ask
         </a>
         <a href="#papers" className={`${pill} text-ink hover:bg-chip-muted`}>
           Library · {libraryCount ?? "…"}
+        </a>
+        <a
+          href="#/traces"
+          aria-current={view === "traces" ? "page" : undefined}
+          className={`${pill} text-ink ${view === "traces" ? "bg-card" : "hover:bg-chip-muted"}`}
+        >
+          Traces
         </a>
         <button
           type="button"

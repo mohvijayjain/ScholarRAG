@@ -19,6 +19,8 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     sources: list
+    # ID of the saved trace (GET /traces/{trace_id}); None when tracing is off
+    trace_id: str | None = None
 
 
 class UploadResponse(BaseModel):

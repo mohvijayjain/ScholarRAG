@@ -76,3 +76,5 @@ models/
 *.pt
 *.pth
 *.safetensors
+# Query traces (app/core/tracing.py): local, grows with every question
+database/traces.db

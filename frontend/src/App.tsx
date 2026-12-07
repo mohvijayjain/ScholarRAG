@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDocuments, postChat, uploadPdf } from "./api";
 import type { ChatRequest, UploadResponse } from "./types";
@@ -10,8 +10,21 @@ import PipelineCard from "./components/PipelineCard";
 import RagasCard from "./components/RagasCard";
 import SourcesRow from "./components/SourcesRow";
 import Toast, { type ToastState } from "./components/Toast";
+import TracesPage from "./components/TracesPage";
 
 const DOCUMENTS_KEY = ["documents"] as const;
+
+type Route = { view: "ask" | "traces"; traceId: string | null };
+
+/** "#/traces" and "#/traces/<id>" show the Traces page; any other hash is the Ask page. */
+function readRoute(): Route {
+  const hash = window.location.hash;
+  if (hash.startsWith("#/traces")) {
+    const id = hash.slice("#/traces/".length);
+    return { view: "traces", traceId: id ? decodeURIComponent(id) : null };
+  }
+  return { view: "ask", traceId: null };
+}
 
 export default function App() {
   const queryClient = useQueryClient();
@@ -21,12 +34,31 @@ export default function App() {
   const [askedQuestion, setAskedQuestion] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [route, setRoute] = useState<Route>(readRoute);
+
+  useEffect(() => {
+    const onHash = () => setRoute(readRoute());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Coming back from Traces via "#ask" / "#papers": scroll to that section once it exists.
+  useEffect(() => {
+    if (route.view === "traces") {
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, [route.view]);
 
   const docsQuery = useQuery({ queryKey: DOCUMENTS_KEY, queryFn: getDocuments });
   const documents = docsQuery.data?.documents ?? [];
 
   const chat = useMutation({
     mutationFn: (body: ChatRequest) => postChat(body),
+    // Every question (answered or failed) is saved as a trace
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["traces"] }),
   });
 
   const showToast = useCallback((kind: ToastState["kind"], message: string) => {
@@ -84,49 +116,57 @@ export default function App() {
   return (
     <div className="mx-auto flex max-w-page flex-col gap-5 p-6 max-sm:p-4">
       <Header
+        view={route.view}
         libraryCount={docsQuery.isSuccess ? documents.length : null}
         uploading={upload.isPending}
         onFileSelected={handleFile}
       />
 
-      <main className="flex flex-col gap-5">
-        <h1 className="sr-only">ScholarRAG: ask questions about your research papers</h1>
+      {route.view === "traces" ? (
+        <main>
+          <TracesPage selectedId={route.traceId} />
+        </main>
+      ) : (
+        <main className="flex flex-col gap-5">
+          <h1 className="sr-only">ScholarRAG: ask questions about your research papers</h1>
 
-        <SearchBar
-          ref={searchRef}
-          value={input}
-          onChange={setInput}
-          onSubmit={() => ask(input)}
-          loading={chat.isPending}
-        />
-
-        <PaperPills
-          documents={documents}
-          selected={selected}
-          onToggle={toggleDocument}
-          onClear={() => setSelected([])}
-          isLoading={docsQuery.isPending}
-          error={docsQuery.isError ? docsQuery.error.message : null}
-          onRetry={() => docsQuery.refetch()}
-        />
-
-        <div className="flex flex-col gap-[14px] bento:flex-row bento:items-start">
-          <AnswerCard
-            question={askedQuestion}
+          <SearchBar
+            ref={searchRef}
+            value={input}
+            onChange={setInput}
+            onSubmit={() => ask(input)}
             loading={chat.isPending}
-            error={chat.isError ? chat.error.message : null}
-            result={chat.data}
-            onExample={askExample}
-            onFollowUp={followUp}
           />
-          <div className="flex flex-col gap-[14px] bento:w-[340px] bento:min-w-[300px] bento:shrink-0">
-            <PipelineCard loading={chat.isPending} hasAnswered={chat.isSuccess} />
-            <RagasCard />
-          </div>
-        </div>
 
-        {chat.isSuccess && !chat.isPending && <SourcesRow sources={chat.data.sources} />}
-      </main>
+          <PaperPills
+            documents={documents}
+            selected={selected}
+            onToggle={toggleDocument}
+            onClear={() => setSelected([])}
+            isLoading={docsQuery.isPending}
+            error={docsQuery.isError ? docsQuery.error.message : null}
+            onRetry={() => docsQuery.refetch()}
+          />
+
+          <div className="flex flex-col gap-[14px] bento:flex-row bento:items-start">
+            <AnswerCard
+              question={askedQuestion}
+              loading={chat.isPending}
+              error={chat.isError ? chat.error.message : null}
+              result={chat.data}
+              traceId={chat.data?.trace_id ?? null}
+              onExample={askExample}
+              onFollowUp={followUp}
+            />
+            <div className="flex flex-col gap-[14px] bento:w-[340px] bento:min-w-[300px] bento:shrink-0">
+              <PipelineCard loading={chat.isPending} hasAnswered={chat.isSuccess} />
+              <RagasCard />
+            </div>
+          </div>
+
+          {chat.isSuccess && !chat.isPending && <SourcesRow sources={chat.data.sources} />}
+        </main>
+      )}
 
       <Toast toast={toast} onDismiss={dismissToast} />
     </div>

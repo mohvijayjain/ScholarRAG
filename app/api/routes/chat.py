@@ -21,7 +21,8 @@ def chat(request: ChatRequest):
 
         result = ask(
             question=request.question,
-            document_ids=request.document_ids
+            document_ids=request.document_ids,
+            trace_source="api"
         )
 
 
@@ -58,6 +59,9 @@ def chat(request: ChatRequest):
         result["answer"],
 
         "sources":
-        sources
+        sources,
+
+        "trace_id":
+        result.get("trace_id")
 
     }

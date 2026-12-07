@@ -2,6 +2,9 @@ import type {
   ChatRequest,
   ChatResponse,
   DocumentsResponse,
+  TraceDetail,
+  TraceListParams,
+  TracesResponse,
   UploadResponse,
 } from "./types";
 
@@ -89,4 +92,16 @@ export function uploadPdf(file: File): Promise<UploadResponse> {
   form.append("file", file);
   // Do not set Content-Type: the browser adds the multipart boundary.
   return request<UploadResponse>("/upload", { method: "POST", body: form }, LONG_TIMEOUT_MS);
+}
+
+export function getTraces(params: TraceListParams = {}): Promise<TracesResponse> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  }
+  return request<TracesResponse>(`/traces?${query}`, { method: "GET" }, SHORT_TIMEOUT_MS);
+}
+
+export function getTrace(id: string): Promise<TraceDetail> {
+  return request<TraceDetail>(`/traces/${encodeURIComponent(id)}`, { method: "GET" }, SHORT_TIMEOUT_MS);
 }

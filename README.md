@@ -73,6 +73,11 @@ Create a `.env` file in the project root. Only variable names are shown here; us
 ```env
 NVIDIA_API_KEY=        # required: NVIDIA NIM key for Llama 3.1 70B (generation and RAGAS judge)
 HF_TOKEN=              # optional: avoids Hugging Face rate limits when downloading models
+SCHOLARRAG_TRACING=    # optional: set to false to stop saving traces (default: on, stored in database/traces.db)
+SCHOLARRAG_TRACES_KEEP= # optional: keep only the newest N traces (default 1000)
+LANGSMITH_TRACING=     # optional: true to also send traces to LangSmith (cloud); needs LANGSMITH_API_KEY
+LANGSMITH_API_KEY=     # optional: only with LANGSMITH_TRACING=true
+LANGSMITH_PROJECT=     # optional: LangSmith project name (for example scholarrag)
 ```
 
 **Index the papers.** PDFs in `data/` are not committed, so add your own and index them once. Re-running this adds duplicate chunks.
@@ -96,6 +101,14 @@ cd frontend && npm install && npm run dev  # http://localhost:5173
 ```
 
 The Vite dev server proxies `/api/*` to `http://127.0.0.1:8000/*`, so the API needs no CORS setup. Keep uvicorn running on port 8000 while you use the UI. `npm run build` type-checks and builds to `frontend/dist/` (serve it with `npm run preview`, which uses the same proxy).
+
+**Tracing.** Every question is saved with its vector and BM25 hits, rerank scores, prompt, answer, time per stage and retries (also when it fails). Open the **Traces** tab in the web UI, or call `GET /traces` and `GET /traces/{id}`. Each `/chat` response includes its `trace_id`.
+
+**Run the tests** (no models or network needed):
+
+```bash
+python -m pytest tests -q
+```
 
 **Run the evaluation** (slow by design because of rate limits; results go to `evaluation/batch_results_fixed/`):
 
