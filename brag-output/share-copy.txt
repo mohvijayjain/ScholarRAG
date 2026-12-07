@@ -1,0 +1,1 @@
+I built ScholarRAG: ask 18 ML papers a hard question and get an answer that cites the paper, section and page. It uses hybrid search with a cross-encoder rerank and is evaluated with RAGAS on 100 hand-written questions. Ask it about pizza and it tells you it couldn't find that in the papers. github.com/mohvijayjain/ScholarRAG

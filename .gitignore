@@ -33,6 +33,7 @@ data/*.pdf
 
 # Vector database
 chroma_db/
+database/chroma_db/
 
 # Embedding cache
 *.bin

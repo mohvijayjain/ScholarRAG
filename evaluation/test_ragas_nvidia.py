@@ -43,7 +43,10 @@ client = AsyncOpenAI(
 # =====================================================
 
 evaluator_llm = llm_factory(
-    "meta/llama-3.1-70b-instruct",
+    os.getenv(
+        "SCHOLARRAG_LLM_MODEL",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ),
     client=client
 )
 
