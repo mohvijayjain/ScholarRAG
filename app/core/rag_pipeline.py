@@ -9,10 +9,11 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 from sentence_transformers import CrossEncoder
 
-from langchain_community.retrievers import BM25Retriever
 from langchain_classic.retrievers import EnsembleRetriever
 from langchain_core.documents import Document
 from langsmith import traceable
+
+from app.core import bm25_index
 
 from app.core.streaming import (
     answer_stream,
@@ -129,6 +130,9 @@ def load_documents():
 
 documents = load_documents()
 
+# Q4: one shared BM25 index, built once here and extended on upload
+bm25_index.preload(documents)
+
 
 
 # ============================================================
@@ -187,91 +191,67 @@ def get_vector_retriever(
 def get_bm25_retriever(
     document_ids=None
 ):
+    """Keyword search over the shared in-memory index (app/core/bm25_index.py).
+    No Chroma read and no rebuild per question; None when the index is empty."""
 
-
-    current_documents = load_documents()
-
-
-    filtered_documents = current_documents
-
-
-
-    if document_ids:
-
-
-        filtered_documents = [
-
-            doc
-
-            for doc in current_documents
-
-            if doc.metadata.get(
-                "document_id"
-            ) in document_ids
-
-        ]
-
-
-
-    print(
-        "BM25 documents:",
-        len(filtered_documents)
-    )
-
-
-
-    if not filtered_documents:
+    if bm25_index.is_empty():
 
         return None
 
 
-
-    bm25 = BM25Retriever.from_documents(
-
-        filtered_documents
-
+    return bm25_index.retriever(
+        document_ids,
+        k=RETRIEVE_K
     )
 
 
-    bm25.k = RETRIEVE_K
-
-
-    return bm25
-
-
 
 
 
 # ============================================================
-# GLOBAL RETRIEVER
+# RETRIEVER (vector + BM25)
 # ============================================================
 
-default_vector = get_vector_retriever()
+def get_retriever(
+    document_ids=None
+):
+    """Vector + BM25 (0.6 / 0.4) for all papers or the selected ones.
+    Vector only when there are no chunks yet, so an empty database still starts."""
 
-default_bm25 = get_bm25_retriever()
-
-
-
-retriever = EnsembleRetriever(
-
-    retrievers=[
-
-        default_vector,
-
-        default_bm25
-
-    ],
+    vector = get_vector_retriever(
+        document_ids
+    )
 
 
-    weights=[
+    bm25 = get_bm25_retriever(
+        document_ids
+    )
 
-        0.6,
 
-        0.4
+    if bm25 is None:
 
-    ]
+        return vector
 
-)
+
+    return EnsembleRetriever(
+
+        retrievers=[
+
+            vector,
+
+            bm25
+
+        ],
+
+        weights=[
+
+            0.6,
+
+            0.4
+
+        ]
+
+    )
 
 
 
@@ -627,68 +607,18 @@ def _prepare(
 
         if document_ids:
 
-
             print(
                 "Searching selected documents:",
                 document_ids
             )
 
 
-            vector = get_vector_retriever(
-                document_ids
-            )
-
-
-            bm25 = get_bm25_retriever(
-                document_ids
-            )
-
-
-
-            if bm25:
-
-
-                selected_retriever = EnsembleRetriever(
-
-                    retrievers=[
-
-                        vector,
-
-                        bm25
-
-                    ],
-
-                    weights=[
-
-                        0.6,
-
-                        0.4
-
-                    ]
-
-                )
-
-
-            else:
-
-                selected_retriever = vector
-
-
-
-            docs = selected_retriever.invoke(
-                question,
-                config=retriever_config
-            )
-
-
-
-        else:
-
-
-            docs = retriever.invoke(
-                question,
-                config=retriever_config
-            )
+        docs = get_retriever(
+            document_ids
+        ).invoke(
+            question,
+            config=retriever_config
+        )
 
 
 
@@ -739,22 +669,14 @@ def _prepare(
 
     with trace.span("build_prompt", "prompt", chunks=len(docs)):
 
-        context="\n\n".join(
+        def _label(doc):
+            m = doc.metadata
+            paper = Path(m.get("paper_name") or "unknown").stem
+            return f"{paper} · §{m.get('section') or 'n/a'} · page {m.get('page', 'n/a')}"
 
-            [
-
-f"""
-Source: {doc.metadata.get('source')}
-Page: {doc.metadata.get('page')}
-
-Content:
-{doc.page_content}
-"""
-
-            for doc in docs
-
-            ]
-
+        context = "\n\n".join(
+            f"[{i}] {_label(doc)}\n{doc.page_content}"
+            for i, doc in enumerate(docs, start=1)
         )
 
 
@@ -774,7 +696,10 @@ Rules:
 3. If answer is not available say:
 "I could not find this information in the provided documents."
 4. Explain technically.
-5. Mention paper and section.
+5. Cite the chunks you used with their numbers, e.g. [1] or [2][3],
+    right after the sentence they support.
+6. Name the paper and section exactly as written in the chunk header;
+    never invent a section number.
 
 
 Context:

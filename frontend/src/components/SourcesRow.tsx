@@ -42,12 +42,15 @@ export default function SourcesRow({ sources }: { sources: Source[] }) {
             >
               <PageThumb index={i} />
               <div className="min-w-0 py-1">
-                <span className="text-xs font-semibold text-text-muted">{i + 1}</span>
+                <span className="text-xs font-semibold text-text-muted">
+                  {s.numbers.map((n) => `[${n}]`).join(" ")}
+                </span>
                 <p className="font-bold leading-snug text-ink [overflow-wrap:anywhere]">
                   {displayName(s.paper)}
                 </p>
                 <p className="mt-1 text-xs text-text-muted [overflow-wrap:anywhere]">
-                  §{s.section ?? "—"} · page {s.page ?? "—"}
+                  {s.sections.length ? s.sections.map((sec) => `§${sec}`).join(", ") : "§—"} · page{" "}
+                  {s.page ?? "—"}
                 </p>
               </div>
             </li>

@@ -9,6 +9,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
 
+from app.core import bm25_index
+
 from app.core.database import (
     SessionLocal,
     DocumentHistory
@@ -335,6 +337,9 @@ def ingest_pdf(pdf_path):
     db.add_documents(
         chunks
     )
+
+    # Q4: make the new paper keyword-searchable right away (no restart)
+    bm25_index.add(chunks)
     
     session = SessionLocal()
     record = DocumentHistory(
