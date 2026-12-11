@@ -41,4 +41,20 @@
   .answer-md blockquote { @apply border-l-4 border-lime pl-4 text-text-muted; }
   .answer-md table { @apply block overflow-x-auto text-sm; }
   .answer-md th, .answer-md td { @apply border border-border px-3 py-1.5 text-left; }
+
+  /* Typing cursor at the end of the text while the answer streams in */
+  .answer-md.is-streaming > :last-child::after,
+  .answer-md.is-streaming > ul:last-child > li:last-child::after,
+  .answer-md.is-streaming > ol:last-child > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 0.5em;
+    height: 1em;
+    margin-left: 0.15em;
+    vertical-align: -0.12em;
+    border-radius: 2px;
+    @apply animate-pulse bg-ink;
+  }
+  .answer-md.is-streaming > ul:last-child::after,
+  .answer-md.is-streaming > ol:last-child::after { content: none; }
 }

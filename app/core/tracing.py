@@ -123,7 +123,13 @@ def doc_summary(doc: Any) -> dict:
     }
 
 
+# A streamed answer (/chat/stream) is closed this way when the user stops it or leaves.
+STOPPED_TEXT = "Stopped: the client disconnected before the answer finished"
+
+
 def _error_text(error: BaseException) -> str:
+    if isinstance(error, GeneratorExit):
+        return STOPPED_TEXT
     return f"{type(error).__name__}: {error}"[:ERROR_CHARS]
 
 
@@ -335,7 +341,7 @@ def start_trace(
         yield trace
     except BaseException as e:
         trace.status = "error"
-        trace.error = f"{type(e).__name__}: {e}"
+        trace.error = STOPPED_TEXT if isinstance(e, GeneratorExit) else f"{type(e).__name__}: {e}"
         raise
     finally:
         trace.total_ms = round((time.perf_counter() - trace._t0) * 1000, 1)

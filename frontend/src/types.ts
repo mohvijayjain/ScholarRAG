@@ -32,6 +32,13 @@ export interface ChatResponse {
   trace_id?: string | null;
 }
 
+/** Events from POST /chat/stream, in order: sources, token…, then done or error. */
+export type ChatStreamEvent =
+  | { event: "sources"; data: { sources: Source[] } }
+  | { event: "token"; data: { text: string } }
+  | { event: "done"; data: { trace_id: string | null } }
+  | { event: "error"; data: { message: string; trace_id: string | null } };
+
 /** `document` from POST /upload. Success and duplicate have different shapes. */
 export type UploadedDocument =
   | {

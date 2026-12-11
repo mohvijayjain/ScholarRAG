@@ -1,6 +1,7 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
-import type { ChatResponse } from "../types";
+import type { Source } from "../types";
+import type { ChatPhase } from "../useStreamingChat";
 import { uniquePaperCount } from "../format";
 
 export const EXAMPLE_QUESTIONS = [
@@ -11,10 +12,13 @@ export const EXAMPLE_QUESTIONS = [
 
 interface AnswerCardProps {
   question: string;
-  loading: boolean;
+  phase: ChatPhase;
+  /** The answer so far: grows while streaming, kept after an error or a stop */
+  answer: string;
+  sources: Source[] | null;
   error: string | null;
-  result: ChatResponse | undefined;
   traceId: string | null;
+  onStop: () => void;
   onExample: (question: string) => void;
   onFollowUp: () => void;
 }
@@ -22,21 +26,33 @@ interface AnswerCardProps {
 const smallBtn =
   "rounded-btn border border-border bg-card px-4 py-2 text-sm font-semibold text-ink hover:border-ink";
 
+function Skeleton() {
+  return (
+    <div className="mt-4 space-y-3" aria-hidden="true">
+      {["w-full", "w-11/12", "w-full", "w-4/5", "w-2/3"].map((w, i) => (
+        <div key={i} className={`h-4 ${w} animate-pulse rounded-full bg-chip-muted`} />
+      ))}
+    </div>
+  );
+}
+
 export default function AnswerCard({
   question,
-  loading,
+  phase,
+  answer,
+  sources,
   error,
-  result,
   traceId,
+  onStop,
   onExample,
   onFollowUp,
 }: AnswerCardProps) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
-    if (!result) return;
+    if (!answer) return;
     try {
-      await navigator.clipboard.writeText(result.answer);
+      await navigator.clipboard.writeText(answer);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -44,99 +60,123 @@ export default function AnswerCard({
     }
   }
 
-  const idle = !loading && !error && !result;
-  const paperCount = result ? uniquePaperCount(result.sources) : 0;
+  const busy = phase === "searching" || phase === "streaming";
+  const finished = phase === "done" || phase === "error" || phase === "stopped";
+  const paperCount = sources ? uniquePaperCount(sources) : 0;
+  const papers = `${paperCount} ${paperCount === 1 ? "paper" : "papers"}`;
+
+  if (phase === "idle") {
+    return (
+      <article className="min-w-0 rounded-card bg-card p-[30px] max-sm:p-6 bento:flex-1">
+        <h2 className="text-[26px] font-semibold leading-tight sm:text-[34px]">
+          Ask anything about your papers
+        </h2>
+        <p className="mt-3 text-base text-text-muted">
+          Answers cite the paper, section and page they came from. Try one of these:
+        </p>
+        <ul className="mt-5 flex flex-col gap-2">
+          {EXAMPLE_QUESTIONS.map((q) => (
+            <li key={q}>
+              <button
+                type="button"
+                onClick={() => onExample(q)}
+                className="w-full rounded-btn border border-border bg-thumb-bg px-4 py-3 text-left text-[15px] font-medium text-ink hover:border-ink"
+              >
+                {q}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </article>
+    );
+  }
+
+  // One short status line for screen readers; the growing answer itself is not
+  // announced token by token.
+  const status =
+    phase === "searching"
+      ? "Searching papers and reranking…"
+      : phase === "streaming" && !answer
+        ? `Found passages in ${papers}. Writing the answer…`
+        : phase === "streaming"
+          ? "Writing the answer…"
+          : phase === "done"
+            ? "Answer complete."
+            : phase === "stopped"
+              ? "Stopped before the answer finished."
+              : "";
 
   return (
     <article
-      aria-busy={loading}
+      aria-busy={busy}
       className="min-w-0 rounded-card bg-card p-[30px] max-sm:p-6 bento:flex-1"
     >
-      {idle && (
-        <div>
-          <h2 className="text-[26px] font-semibold leading-tight sm:text-[34px]">
-            Ask anything about your papers
-          </h2>
-          <p className="mt-3 text-base text-text-muted">
-            Answers cite the paper, section and page they came from. Try one of these:
-          </p>
-          <ul className="mt-5 flex flex-col gap-2">
-            {EXAMPLE_QUESTIONS.map((q) => (
-              <li key={q}>
-                <button
-                  type="button"
-                  onClick={() => onExample(q)}
-                  className="w-full rounded-btn border border-border bg-thumb-bg px-4 py-3 text-left text-[15px] font-medium text-ink hover:border-ink"
-                >
-                  {q}
-                </button>
-              </li>
-            ))}
-          </ul>
+      {phase === "done" && (
+        <span className="inline-block rounded-full bg-lime px-3 py-1 text-xs font-semibold text-ink">
+          Answer · from {papers}
+        </span>
+      )}
+      <h2 className="mt-3 break-words text-[26px] font-semibold leading-tight sm:text-[34px]">
+        {question}
+      </h2>
+
+      <p
+        aria-live="polite"
+        className={
+          busy || phase === "stopped"
+            ? "mt-6 text-sm font-medium text-text-muted"
+            : "sr-only"
+        }
+      >
+        {status}
+      </p>
+
+      {busy && !answer && <Skeleton />}
+
+      {answer && (
+        <div
+          className={`answer-md mt-5 text-base leading-[1.65] text-text-body${
+            phase === "streaming" ? " is-streaming" : ""
+          }`}
+        >
+          <ReactMarkdown>{answer}</ReactMarkdown>
         </div>
       )}
 
-      {!idle && (
-        <>
-          {result && !loading && (
-            <span className="inline-block rounded-full bg-lime px-3 py-1 text-xs font-semibold text-ink">
-              Answer · from {paperCount} {paperCount === 1 ? "paper" : "papers"}
-            </span>
-          )}
-          <h2 className="mt-3 break-words text-[26px] font-semibold leading-tight sm:text-[34px]">
-            {question}
-          </h2>
-
-          <div aria-live="polite">
-            {loading && (
-              <div className="mt-6">
-                <p className="text-sm font-medium text-text-muted">
-                  Searching papers and reranking…
-                </p>
-                <div className="mt-4 space-y-3" aria-hidden="true">
-                  {["w-full", "w-11/12", "w-full", "w-4/5", "w-2/3"].map((w, i) => (
-                    <div key={i} className={`h-4 ${w} animate-pulse rounded-full bg-chip-muted`} />
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {error && !loading && (
-              <div
-                role="alert"
-                className="mt-6 rounded-btn border-2 border-[#B42318] bg-[#FEF3F2] p-4 text-[15px] text-[#B42318]"
-              >
-                <p className="font-semibold">Something went wrong</p>
-                <p className="mt-1 break-words">{error}</p>
-              </div>
-            )}
-
-            {result && !loading && (
-              <div className="answer-md mt-5 text-base leading-[1.65] text-text-body">
-                <ReactMarkdown>{result.answer}</ReactMarkdown>
-              </div>
-            )}
-          </div>
-
-          {(result || error) && !loading && (
-            <div className="mt-6 flex flex-wrap gap-2">
-              {result && (
-                <button type="button" onClick={copy} className={smallBtn}>
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              )}
-              <button type="button" onClick={onFollowUp} className={smallBtn}>
-                Ask a follow-up
-              </button>
-              {traceId && (
-                <a href={`#/traces/${traceId}`} className={smallBtn}>
-                  View trace
-                </a>
-              )}
-            </div>
-          )}
-        </>
+      {phase === "error" && (
+        <div
+          role="alert"
+          className="mt-6 rounded-btn border-2 border-[#B42318] bg-[#FEF3F2] p-4 text-[15px] text-[#B42318]"
+        >
+          <p className="font-semibold">
+            {answer ? "The answer stopped partway" : "Something went wrong"}
+          </p>
+          <p className="mt-1 break-words">{error}</p>
+        </div>
       )}
+
+      <div className="mt-6 flex flex-wrap gap-2">
+        {busy && (
+          <button type="button" onClick={onStop} className={smallBtn}>
+            Stop
+          </button>
+        )}
+        {finished && answer && (
+          <button type="button" onClick={copy} className={smallBtn}>
+            {copied ? "Copied" : "Copy"}
+          </button>
+        )}
+        {finished && (
+          <button type="button" onClick={onFollowUp} className={smallBtn}>
+            Ask a follow-up
+          </button>
+        )}
+        {finished && traceId && (
+          <a href={`#/traces/${traceId}`} className={smallBtn}>
+            View trace
+          </a>
+        )}
+      </div>
     </article>
   );
 }

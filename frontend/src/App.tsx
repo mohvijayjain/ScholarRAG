@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getDocuments, postChat, uploadPdf } from "./api";
-import type { ChatRequest, UploadResponse } from "./types";
+import { getDocuments, uploadPdf } from "./api";
+import type { UploadResponse } from "./types";
+import { useStreamingChat } from "./useStreamingChat";
 import Header from "./components/Header";
 import SearchBar from "./components/SearchBar";
 import PaperPills from "./components/PaperPills";
@@ -55,11 +56,8 @@ export default function App() {
   const docsQuery = useQuery({ queryKey: DOCUMENTS_KEY, queryFn: getDocuments });
   const documents = docsQuery.data?.documents ?? [];
 
-  const chat = useMutation({
-    mutationFn: (body: ChatRequest) => postChat(body),
-    // Every question (answered or failed) is saved as a trace
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["traces"] }),
-  });
+  // The answer streams in from POST /chat/stream (sources first, then the text)
+  const chat = useStreamingChat();
 
   const showToast = useCallback((kind: ToastState["kind"], message: string) => {
     setToast({ id: Date.now(), kind, message });
@@ -85,9 +83,9 @@ export default function App() {
 
   function ask(question: string) {
     const q = question.trim();
-    if (!q || chat.isPending) return;
+    if (!q || chat.busy) return;
     setAskedQuestion(q);
-    chat.mutate({ question: q, document_ids: selected.length > 0 ? selected : null });
+    void chat.ask({ question: q, document_ids: selected.length > 0 ? selected : null });
   }
 
   function handleFile(file: File) {
@@ -135,7 +133,7 @@ export default function App() {
             value={input}
             onChange={setInput}
             onSubmit={() => ask(input)}
-            loading={chat.isPending}
+            loading={chat.busy}
           />
 
           <PaperPills
@@ -151,20 +149,23 @@ export default function App() {
           <div className="flex flex-col gap-[14px] bento:flex-row bento:items-start">
             <AnswerCard
               question={askedQuestion}
-              loading={chat.isPending}
-              error={chat.isError ? chat.error.message : null}
-              result={chat.data}
-              traceId={chat.data?.trace_id ?? null}
+              phase={chat.phase}
+              answer={chat.answer}
+              sources={chat.sources}
+              error={chat.error}
+              traceId={chat.traceId}
+              onStop={chat.stop}
               onExample={askExample}
               onFollowUp={followUp}
             />
             <div className="flex flex-col gap-[14px] bento:w-[340px] bento:min-w-[300px] bento:shrink-0">
-              <PipelineCard loading={chat.isPending} hasAnswered={chat.isSuccess} />
+              <PipelineCard loading={chat.busy} hasAnswered={chat.phase === "done"} />
               <RagasCard />
             </div>
           </div>
 
-          {chat.isSuccess && !chat.isPending && <SourcesRow sources={chat.data.sources} />}
+          {/* Shown as soon as the sources arrive, while the answer is still being written */}
+          {chat.sources && chat.sources.length > 0 && <SourcesRow sources={chat.sources} />}
         </main>
       )}
 

@@ -1,8 +1,6 @@
 import os
 import time
-import requests
 
-from urllib3.exceptions import ProtocolError
 from dotenv import load_dotenv
 from pathlib import Path
 
@@ -16,6 +14,11 @@ from langchain_classic.retrievers import EnsembleRetriever
 from langchain_core.documents import Document
 from langsmith import traceable
 
+from app.core.streaming import (
+    answer_stream,
+    backoff_seconds,
+    retry_reason,
+)
 from app.core.tracing import (
     RetrieverHits,
     attach_langsmith_run,
@@ -44,8 +47,20 @@ embeddings = HuggingFaceEmbeddings(
 # RERANKER
 # ============================================================
 
+# Rerank settings (see error.md, "Rerank is the slowest stage"):
+# - each retriever returns RETRIEVE_K chunks, so the reranker scores up to 2 x RETRIEVE_K
+# - each (question, chunk) pair is cut to RERANK_MAX_LENGTH tokens (default was 512)
+# - keep at most RERANK_TOP_K chunks, and only those scoring at least RERANK_MIN_SCORE
+#   (the best chunk is always kept, so the LLM never gets an empty context)
+RETRIEVE_K = 10
+RERANK_MAX_LENGTH = 256
+RERANK_TOP_K = 4
+RERANK_MIN_SCORE = 0.1
+
+
 reranker = CrossEncoder(
-    "BAAI/bge-reranker-base"
+    "BAAI/bge-reranker-base",
+    max_length=RERANK_MAX_LENGTH
 )
 
 
@@ -125,7 +140,7 @@ def get_vector_retriever(
 ):
 
     search_kwargs = {
-        "k":15
+        "k": RETRIEVE_K
     }
 
 
@@ -218,7 +233,7 @@ def get_bm25_retriever(
     )
 
 
-    bm25.k = 15
+    bm25.k = RETRIEVE_K
 
 
     return bm25
@@ -303,7 +318,9 @@ def rerank_docs(
 
     docs,
 
-    top_k=4
+    top_k=RERANK_TOP_K,
+
+    min_score=RERANK_MIN_SCORE
 
 ):
 
@@ -339,17 +356,30 @@ def rerank_docs(
     )
 
 
-    # Trace: every candidate with its score, and which ones were kept
-    current_trace().record_rerank(ranked, top_k)
-
-
-    return [
+    # Keep up to top_k chunks that score at least min_score;
+    # if none do, keep the single best one.
+    kept = [
 
         doc
 
         for score,doc in ranked[:top_k]
 
+        if score >= min_score
+
+    ] or [
+
+        doc
+
+        for score,doc in ranked[:1]
+
     ]
+
+
+    # Trace: every candidate with its score, and which ones were kept
+    current_trace().record_rerank(ranked, len(kept))
+
+
+    return kept
 
 
 
@@ -397,78 +427,27 @@ def invoke_with_retry(
         except Exception as e:
 
 
-            error=str(e)
+            # "rate_limit" (429), "connection", or None = don't retry
+            reason = retry_reason(e)
 
-
-            if (
-
-                "429" in error
-
-                or
-
-                "Too Many Requests" in error
-
-            ):
-
-
-                wait=min(
-                    5*(2**attempt),
-                    60
-                )
-
-
-                print(
-                    f"NVIDIA rate limit. Waiting {wait}s"
-                )
-
-                trace.record_llm_wait(attempt + 1, "rate_limit", wait)
-
-
-                with trace.span("backoff", "wait", reason="rate_limit", wait_s=wait, after_attempt=attempt + 1):
-
-                    time.sleep(wait)
-
-
-
-            elif (
-
-                isinstance(
-                    e,
-                    (
-                        requests.exceptions.ConnectionError,
-                        ConnectionResetError,
-                        ProtocolError
-                    )
-                )
-
-                or
-
-                "Connection aborted" in error
-
-            ):
-
-
-                wait=min(
-                    5*(2**attempt),
-                    60
-                )
-
-
-                print(
-                    f"Connection issue. Waiting {wait}s"
-                )
-
-                trace.record_llm_wait(attempt + 1, "connection", wait)
-
-
-                with trace.span("backoff", "wait", reason="connection", wait_s=wait, after_attempt=attempt + 1):
-
-                    time.sleep(wait)
-
-
-            else:
+            if reason is None:
 
                 raise
+
+
+            wait = backoff_seconds(attempt)
+
+
+            print(
+                f"NVIDIA {reason}. Waiting {wait}s"
+            )
+
+            trace.record_llm_wait(attempt + 1, reason, wait)
+
+
+            with trace.span("backoff", "wait", reason=reason, wait_s=wait, after_attempt=attempt + 1):
+
+                time.sleep(wait)
 
 
 
@@ -514,6 +493,34 @@ def ask(
 
 
 
+@traceable(name="ScholarRAG ask (stream)", run_type="chain")
+def ask_stream(
+
+    question,
+
+    document_ids=None,
+
+    trace_source="api"
+
+):
+    """Answer a question as events for /chat/stream: "sources" (after rerank),
+    then "token" pieces, then "done" (or "error"). Saved as a trace like ask().
+    See app/core/streaming.py."""
+
+    yield from answer_stream(
+        question,
+        document_ids,
+        prepare=_prepare,
+        llm=llm,
+        model=LLM_MODEL,
+        source=trace_source,
+        on_trace_start=attach_langsmith_run,
+    )
+
+
+
+
+
 def _answer(
 
     question,
@@ -525,6 +532,84 @@ def _answer(
     trace
 
 ):
+
+
+    docs, prompt = _prepare(
+        question,
+        document_ids,
+        trace,
+        debug=debug
+    )
+
+
+    trace.model = LLM_MODEL
+
+    trace.prompt = prompt
+
+
+    with trace.stage("llm"):
+
+        response = invoke_with_retry(
+            prompt
+        )
+
+
+    trace.answer = response.content
+
+
+
+    # -----------------------------
+    # SOURCES
+    # -----------------------------
+
+    print(
+        "\n========== SOURCES =========="
+    )
+
+
+    for i,doc in enumerate(docs):
+
+        print(
+
+f"""
+{i+1}.
+Paper: {doc.metadata.get('paper_name')}
+Section: {doc.metadata.get('section')}
+Page: {doc.metadata.get('page')}
+"""
+
+        )
+
+
+
+    return {
+
+        "answer":
+        response.content,
+
+
+        "retrieved_chunks":
+        docs
+
+    }
+
+
+
+
+
+def _prepare(
+
+    question,
+
+    document_ids,
+
+    trace,
+
+    debug=False
+
+):
+    """Retrieve, rerank and build the prompt. Returns (docs, prompt).
+    Shared by ask() and ask_stream()."""
 
 
     # -----------------------------
@@ -652,11 +737,11 @@ def _answer(
     # CONTEXT
     # -----------------------------
 
-    prompt_span = trace.open_span("build_prompt", "prompt", chunks=len(docs))
+    with trace.span("build_prompt", "prompt", chunks=len(docs)):
 
-    context="\n\n".join(
+        context="\n\n".join(
 
-        [
+            [
 
 f"""
 Source: {doc.metadata.get('source')}
@@ -666,19 +751,19 @@ Content:
 {doc.page_content}
 """
 
-        for doc in docs
+            for doc in docs
 
-        ]
+            ]
 
-    )
+        )
 
 
 
-    # -----------------------------
-    # PROMPT
-    # -----------------------------
+        # -----------------------------
+        # PROMPT
+        # -----------------------------
 
-    prompt=f"""
+        prompt=f"""
 
 You are ScholarRAG, an AI research assistant.
 
@@ -708,55 +793,5 @@ Answer:
 
 
 
-    trace.close_span(prompt_span)
 
-    trace.model = LLM_MODEL
-
-    trace.prompt = prompt
-
-
-    with trace.stage("llm"):
-
-        response = invoke_with_retry(
-            prompt
-        )
-
-
-    trace.answer = response.content
-
-
-
-    # -----------------------------
-    # SOURCES
-    # -----------------------------
-
-    print(
-        "\n========== SOURCES =========="
-    )
-
-
-    for i,doc in enumerate(docs):
-
-        print(
-
-f"""
-{i+1}.
-Paper: {doc.metadata.get('paper_name')}
-Section: {doc.metadata.get('section')}
-Page: {doc.metadata.get('page')}
-"""
-
-        )
-
-
-
-    return {
-
-        "answer":
-        response.content,
-
-
-        "retrieved_chunks":
-        docs
-
-    }
+    return docs, prompt

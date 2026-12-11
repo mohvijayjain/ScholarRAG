@@ -1,5 +1,26 @@
 # Errors and open problems
 
+## Rerank is the slowest stage (found Dec 8, fix applied Dec 8)
+
+Trace `86ecdd4b` ("What is LoRA?", Dec 8): retrieve 3.3 s, **rerank 42.0 s**, LLM 5.0 s, total 50.2 s. Streaming (N1) doesn't help with this part: no text can appear until rerank finishes.
+
+**Why it was slow**
+- `BAAI/bge-reranker-base` (~278M parameters) runs on the CPU.
+- It scored **30 candidates** per question (15 vector + 15 BM25).
+- Each (question, chunk) pair could be up to **512 tokens** (`max_length` wasn't set).
+
+**Most of that work was wasted.** The scores for that question were `0.95, 0.91, 0.27, 0.25, 0.04, …` and then about 0.0 for the last 12. Only 2 chunks were clearly relevant, yet the 2 weak ones (0.27, 0.25) were kept as well, because exactly 4 were always kept (Q8 in `change.md`).
+
+**Fix (in `app/core/rag_pipeline.py`, settings at the top next to the reranker):**
+1. **`max_length=256`** on the `CrossEncoder` (`RERANK_MAX_LENGTH`). The 1,000-character chunks rarely need 512 tokens, so this should roughly halve the rerank time.
+2. **Fewer candidates:** `k` from 15 to **10** for both vector and BM25 (`RETRIEVE_K`), so at most 20 pairs instead of 30.
+3. **Score threshold:** keep at most 4 chunks (`RERANK_TOP_K`), and only those scoring **at least 0.1** (`RERANK_MIN_SCORE`). If none reach 0.1, the single best chunk is kept so the LLM never gets an empty context. The trace's rerank table marks which chunks were kept.
+
+**Still to check**
+- Compare rerank time on the Traces page with the 42 s above (and the 15-16 s from Dec 7).
+- Rerun the RAGAS evaluation. Fewer candidates (2) and fewer chunks (3) could lower context recall, which was 0.70 before. If it drops, raise `RETRIEVE_K` back to 15 and keep 1 and 3.
+- `README.md` still describes `k=15` and "top 4".
+
 ## Git: tracing work not committed, and local main has split from GitHub (found Dec 8)
 
 ### 1. Local `main` and GitHub's `main` have split
